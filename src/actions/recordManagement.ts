@@ -675,7 +675,7 @@ export async function cleanupTestDataAction(
         success: false,
         deletedBookingsCount: 0,
         deletedReservationsCount: 0,
-        error: "Test data cleanup is disabled in production / live mode.",
+        error: "Destructive test data cleanup is disabled in all environments until a separate test database is configured.",
       };
     }
 

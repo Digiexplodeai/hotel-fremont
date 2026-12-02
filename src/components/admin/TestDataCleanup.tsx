@@ -162,7 +162,7 @@ export default function TestDataCleanup() {
           <p className="text-xs text-[#8E8A85] mt-0.5">
             {data.cleanupAllowed
               ? "Safely inspect, archive, and permanently delete simulated test bookings and enquiries before go-live."
-              : "Test data cleanup is disabled in production / live mode to protect live guest records."}
+              : "Destructive test data cleanup is disabled in all environments until a separate test database is configured."}
           </p>
         </div>
 
@@ -195,7 +195,7 @@ export default function TestDataCleanup() {
         <div className="mx-6 mt-6 p-4 rounded-xl bg-emerald-950/40 border border-emerald-800/40 text-emerald-300 text-xs flex items-center gap-2.5">
           <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
           <span>
-            Production protection active: bulk and selective test-data deletion are disabled in this environment. Existing bookings and reservations cannot be wiped from here.
+            Destructive test data cleanup is disabled in all environments until a separate test database is configured. Existing bookings and reservations cannot be deleted from here.
           </span>
         </div>
       )}
@@ -316,7 +316,11 @@ export default function TestDataCleanup() {
             <thead className="bg-[#232126] border-b border-[#373138] text-[#8E8A85] uppercase tracking-wider text-[11px] font-semibold">
               <tr>
                 <th className="py-3 px-4 w-10">
-                  <button onClick={handleSelectAllInTab} className="text-[#8E8A85] hover:text-[#F5F2EF]">
+                  <button
+                    onClick={handleSelectAllInTab}
+                    disabled={!data.cleanupAllowed}
+                    className="text-[#8E8A85] hover:text-[#F5F2EF] disabled:opacity-30 disabled:cursor-not-allowed"
+                  >
                     <CheckSquare className="w-4 h-4" />
                   </button>
                 </th>
@@ -343,17 +347,18 @@ export default function TestDataCleanup() {
                     return (
                       <tr
                         key={b.id}
-                        className={`hover:bg-[#232126]/60 transition cursor-pointer ${
-                          isSelected ? "bg-rose-950/30" : ""
-                        }`}
-                        onClick={() => handleToggleBooking(b.id)}
+                        className={`hover:bg-[#232126]/60 transition ${
+                          data.cleanupAllowed ? "cursor-pointer" : "cursor-default"
+                        } ${isSelected ? "bg-rose-950/30" : ""}`}
+                        onClick={() => data.cleanupAllowed && handleToggleBooking(b.id)}
                       >
                         <td className="py-3.5 px-4" onClick={(e) => e.stopPropagation()}>
                           <input
                             type="checkbox"
+                            disabled={!data.cleanupAllowed}
                             checked={isSelected}
-                            onChange={() => handleToggleBooking(b.id)}
-                            className="rounded border-[#373138] bg-[#0D0D10] text-[#742B40] focus:ring-[#742B40] cursor-pointer"
+                            onChange={() => data.cleanupAllowed && handleToggleBooking(b.id)}
+                            className="rounded border-[#373138] bg-[#0D0D10] text-[#742B40] focus:ring-[#742B40] cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
                           />
                         </td>
                         <td className="py-3.5 px-4 font-mono font-bold text-[#C6A16A]">
@@ -399,17 +404,18 @@ export default function TestDataCleanup() {
                     return (
                       <tr
                         key={r.id}
-                        className={`hover:bg-[#232126]/60 transition cursor-pointer ${
-                          isSelected ? "bg-rose-950/30" : ""
-                        }`}
-                        onClick={() => handleToggleReservation(r.id)}
+                        className={`hover:bg-[#232126]/60 transition ${
+                          data.cleanupAllowed ? "cursor-pointer" : "cursor-default"
+                        } ${isSelected ? "bg-rose-950/30" : ""}`}
+                        onClick={() => data.cleanupAllowed && handleToggleReservation(r.id)}
                       >
                         <td className="py-3.5 px-4" onClick={(e) => e.stopPropagation()}>
                           <input
                             type="checkbox"
+                            disabled={!data.cleanupAllowed}
                             checked={isSelected}
-                            onChange={() => handleToggleReservation(r.id)}
-                            className="rounded border-[#373138] bg-[#0D0D10] text-[#742B40] focus:ring-[#742B40] cursor-pointer"
+                            onChange={() => data.cleanupAllowed && handleToggleReservation(r.id)}
+                            className="rounded border-[#373138] bg-[#0D0D10] text-[#742B40] focus:ring-[#742B40] cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
                           />
                         </td>
                         <td className="py-3.5 px-4 font-mono font-bold text-[#C6A16A]">
@@ -455,17 +461,18 @@ export default function TestDataCleanup() {
                     return (
                       <tr
                         key={e.id}
-                        className={`hover:bg-[#232126]/60 transition cursor-pointer ${
-                          isSelected ? "bg-rose-950/30" : ""
-                        }`}
-                        onClick={() => handleToggleReservation(e.id)}
+                        className={`hover:bg-[#232126]/60 transition ${
+                          data.cleanupAllowed ? "cursor-pointer" : "cursor-default"
+                        } ${isSelected ? "bg-rose-950/30" : ""}`}
+                        onClick={() => data.cleanupAllowed && handleToggleReservation(e.id)}
                       >
                         <td className="py-3.5 px-4" onClick={(e) => e.stopPropagation()}>
                           <input
                             type="checkbox"
+                            disabled={!data.cleanupAllowed}
                             checked={isSelected}
-                            onChange={() => handleToggleReservation(e.id)}
-                            className="rounded border-[#373138] bg-[#0D0D10] text-[#742B40] focus:ring-[#742B40] cursor-pointer"
+                            onChange={() => data.cleanupAllowed && handleToggleReservation(e.id)}
+                            className="rounded border-[#373138] bg-[#0D0D10] text-[#742B40] focus:ring-[#742B40] cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
                           />
                         </td>
                         <td className="py-3.5 px-4 font-mono font-bold text-[#C6A16A]">

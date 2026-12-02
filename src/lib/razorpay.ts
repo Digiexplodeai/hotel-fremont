@@ -38,8 +38,8 @@ export function isRazorpayTestMode(): boolean {
 }
 
 export function isTestCleanupAllowed(): boolean {
-  if (process.env.VERCEL_ENV === "production") return false;
-  return isRazorpayTestMode();
+  // Disabled in all environments until a separate test database is configured.
+  return false;
 }
 
 export function getRazorpayCredentials() {
