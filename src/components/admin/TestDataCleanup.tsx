@@ -30,12 +30,14 @@ export default function TestDataCleanup() {
     enquiries: any[];
     totalSimulatedAmount: number;
     isTestMode: boolean;
+    cleanupAllowed: boolean;
   }>({
     bookings: [],
     reservations: [],
     enquiries: [],
     totalSimulatedAmount: 0,
-    isTestMode: true,
+    isTestMode: false,
+    cleanupAllowed: false,
   });
 
   const [selectedBookingIds, setSelectedBookingIds] = useState<string[]>([]);
@@ -57,6 +59,7 @@ export default function TestDataCleanup() {
           enquiries: res.enquiries,
           totalSimulatedAmount: res.totalSimulatedAmount,
           isTestMode: res.isTestMode,
+          cleanupAllowed: res.cleanupAllowed,
         });
       }
     } finally {
@@ -137,16 +140,29 @@ export default function TestDataCleanup() {
       <div className="p-6 border-b border-[#373138] bg-[#232126] flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
           <div className="flex items-center gap-2 mb-1">
-            <span className="w-2.5 h-2.5 rounded-full bg-amber-500 animate-pulse" />
-            <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-amber-400 bg-amber-950/60 px-2 py-0.5 rounded border border-amber-800/50">
-              Razorpay Test Mode Active
-            </span>
+            {data.cleanupAllowed ? (
+              <>
+                <span className="w-2.5 h-2.5 rounded-full bg-amber-500 animate-pulse" />
+                <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-amber-400 bg-amber-950/60 px-2 py-0.5 rounded border border-amber-800/50">
+                  Razorpay Test Mode Active
+                </span>
+              </>
+            ) : (
+              <>
+                <span className="w-2.5 h-2.5 rounded-full bg-emerald-500" />
+                <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-emerald-400 bg-emerald-950/60 px-2 py-0.5 rounded border border-emerald-800/50">
+                  {data.isTestMode ? "Production Environment" : "Razorpay Live Mode Active"}
+                </span>
+              </>
+            )}
           </div>
           <h3 className="font-serif font-bold text-lg text-[#F5F2EF]">
             Test Data Management &amp; Pre-Launch Clean Slate
           </h3>
           <p className="text-xs text-[#8E8A85] mt-0.5">
-            Safely inspect, archive, and permanently delete simulated test bookings and enquiries before go-live.
+            {data.cleanupAllowed
+              ? "Safely inspect, archive, and permanently delete simulated test bookings and enquiries before go-live."
+              : "Test data cleanup is disabled in production / live mode to protect live guest records."}
           </p>
         </div>
 
@@ -160,7 +176,7 @@ export default function TestDataCleanup() {
             <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} />
           </button>
 
-          {totalItems > 0 && (
+          {data.cleanupAllowed && totalItems > 0 && (
             <button
               onClick={() => {
                 setDeleteMode("all");
@@ -174,6 +190,15 @@ export default function TestDataCleanup() {
           )}
         </div>
       </div>
+
+      {!loading && !data.cleanupAllowed && (
+        <div className="mx-6 mt-6 p-4 rounded-xl bg-emerald-950/40 border border-emerald-800/40 text-emerald-300 text-xs flex items-center gap-2.5">
+          <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
+          <span>
+            Production protection active: bulk and selective test-data deletion are disabled in this environment. Existing bookings and reservations cannot be wiped from here.
+          </span>
+        </div>
+      )}
 
       {successBanner && (
         <div className="m-6 p-4 rounded-xl bg-emerald-950/60 border border-emerald-800/50 text-emerald-400 text-xs flex items-center gap-2">
@@ -271,7 +296,7 @@ export default function TestDataCleanup() {
           </div>
 
           {/* Selected Action */}
-          {selectedCount > 0 && (
+          {data.cleanupAllowed && selectedCount > 0 && (
             <button
               onClick={() => {
                 setDeleteMode("selected");
@@ -499,7 +524,7 @@ export default function TestDataCleanup() {
                 { label: "Test Reservations to Delete", value: `${data.reservations.length} Records` },
                 { label: "Test Enquiries to Delete", value: `${data.enquiries.length} Records` },
                 { label: "Simulated Volume Cleaned", value: formatINR(data.totalSimulatedAmount) },
-                { label: "Environment Mode", value: "Razorpay Test Mode" },
+                { label: "Environment Mode", value: data.isTestMode ? "Razorpay Test Mode" : "Razorpay Live Mode" },
               ]
             : [
                 { label: "Selected Bookings", value: `${selectedBookingIds.length} Records` },

@@ -21,19 +21,34 @@ export interface RazorpayOrderResponse {
   created_at: number;
 }
 
+export function isRazorpayKeyValid(keyId: string | undefined | null): boolean {
+  if (!keyId || typeof keyId !== "string") return false;
+  const trimmed = keyId.trim();
+  return trimmed.startsWith("rzp_live_") || trimmed.startsWith("rzp_test_");
+}
+
 export function isRazorpayTestMode(): boolean {
-  const keyId = process.env.RAZORPAY_KEY_ID || process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID || "";
+  const keyId = (process.env.RAZORPAY_KEY_ID || process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID || "").trim();
   if (keyId.startsWith("rzp_live_")) return false;
-  return true; // Default to test mode unless explicitly configured with live credentials
+  if (keyId.startsWith("rzp_test_")) return true;
+  if (process.env.VERCEL_ENV === "production" || process.env.NODE_ENV === "production") {
+    return false;
+  }
+  return true;
+}
+
+export function isTestCleanupAllowed(): boolean {
+  if (process.env.VERCEL_ENV === "production") return false;
+  return isRazorpayTestMode();
 }
 
 export function getRazorpayCredentials() {
-  const keyId = process.env.RAZORPAY_KEY_ID || process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID;
-  const keySecret = process.env.RAZORPAY_KEY_SECRET;
+  const keyId = (process.env.RAZORPAY_KEY_ID || process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID || "").trim();
+  const keySecret = (process.env.RAZORPAY_KEY_SECRET || "").trim();
 
-  if (!keyId || !keySecret) {
+  if (!keyId || !keySecret || !isRazorpayKeyValid(keyId)) {
     throw new Error(
-      "Razorpay credentials missing. Please configure RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET in environment variables."
+      "Razorpay credentials missing or invalid. Please configure valid RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET in environment variables."
     );
   }
 

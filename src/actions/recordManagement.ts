@@ -4,7 +4,7 @@ import { createServerSupabaseClient } from "@/lib/supabase/server";
 import { createAdminSupabaseClient } from "@/lib/supabase/admin";
 import { getCurrentUser } from "./auth";
 import { revalidatePath } from "next/cache";
-import { isRazorpayTestMode } from "@/lib/razorpay";
+import { isRazorpayTestMode, isTestCleanupAllowed } from "@/lib/razorpay";
 
 export interface AuditLogEntry {
   id: string;
@@ -562,8 +562,11 @@ export async function getTestDataSummaryAction(): Promise<{
   enquiries: any[];
   totalSimulatedAmount: number;
   isTestMode: boolean;
+  cleanupAllowed: boolean;
   error?: string;
 }> {
+  const isTest = isRazorpayTestMode();
+  const cleanupAllowed = isTestCleanupAllowed();
   try {
     const user = await getCurrentUser();
     if (!user) {
@@ -573,7 +576,8 @@ export async function getTestDataSummaryAction(): Promise<{
         reservations: [],
         enquiries: [],
         totalSimulatedAmount: 0,
-        isTestMode: true,
+        isTestMode: isTest,
+        cleanupAllowed,
         error: "Unauthorized: Admin session required.",
       };
     }
@@ -586,12 +590,11 @@ export async function getTestDataSummaryAction(): Promise<{
         reservations: [],
         enquiries: [],
         totalSimulatedAmount: 0,
-        isTestMode: true,
+        isTestMode: isTest,
+        cleanupAllowed,
         error: "Database client unavailable.",
       };
     }
-
-    const isTest = isRazorpayTestMode();
 
     const [bRes, rRes] = await Promise.all([
       supabase.from("bookings").select("*").order("created_at", { ascending: false }),
@@ -623,6 +626,7 @@ export async function getTestDataSummaryAction(): Promise<{
       enquiries,
       totalSimulatedAmount,
       isTestMode: isTest,
+      cleanupAllowed,
     };
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : "Failed to get test data summary.";
@@ -632,7 +636,8 @@ export async function getTestDataSummaryAction(): Promise<{
       reservations: [],
       enquiries: [],
       totalSimulatedAmount: 0,
-      isTestMode: true,
+      isTestMode: isTest,
+      cleanupAllowed,
       error: message,
     };
   }
@@ -662,6 +667,15 @@ export async function cleanupTestDataAction(
         deletedBookingsCount: 0,
         deletedReservationsCount: 0,
         error: "Unauthorized: Admin session required.",
+      };
+    }
+
+    if (!isTestCleanupAllowed()) {
+      return {
+        success: false,
+        deletedBookingsCount: 0,
+        deletedReservationsCount: 0,
+        error: "Test data cleanup is disabled in production / live mode.",
       };
     }
 
