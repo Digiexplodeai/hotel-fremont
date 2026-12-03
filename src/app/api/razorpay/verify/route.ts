@@ -2,7 +2,6 @@ import { NextRequest, NextResponse } from "next/server";
 import {
   verifyRazorpayPaymentSignature,
   getRazorpayPayment,
-  captureRazorpayPayment,
   isRazorpayTestMode,
 } from "@/lib/razorpay";
 import { processVerifyPayment } from "@/lib/razorpay-verification";
@@ -19,7 +18,6 @@ export async function POST(req: NextRequest) {
     const result = await processVerifyPayment(body, {
       verifySignature: verifyRazorpayPaymentSignature,
       getPayment: getRazorpayPayment,
-      capturePayment: captureRazorpayPayment,
       isTestMode: isRazorpayTestMode,
       getSupabase: createAdminSupabaseClient,
       revalidate: () => {

@@ -75,10 +75,22 @@ export function isBookingCancelled(booking: Pick<BookingRecord, "status">): bool
   return booking.status === "cancelled";
 }
 
+export function isBookingFailed(booking: Pick<BookingRecord, "status">): boolean {
+  return booking.status === "failed";
+}
+
+export function isBookingInactiveOrExpired(
+  booking: Pick<BookingRecord, "status" | "expires_at">,
+  now: Date = new Date()
+): boolean {
+  return isBookingExpired(booking, now) || isBookingCancelled(booking) || isBookingFailed(booking);
+}
+
 export function validateRazorpayPaymentForBooking(
   payment: RazorpayPaymentEntity | null | undefined,
   booking: Pick<BookingRecord, "razorpay_order_id" | "total_amount" | "currency">,
-  expectedOrderId: string
+  expectedOrderId: string,
+  expectedPaymentId?: string
 ): PaymentValidationResult {
   const expectedAmountPaise = getExpectedAmountPaise(booking.total_amount);
 
@@ -90,10 +102,10 @@ export function validateRazorpayPaymentForBooking(
     return { valid: false, error: "Missing Razorpay order ID.", expectedAmountPaise };
   }
 
-  if (booking.razorpay_order_id && booking.razorpay_order_id !== expectedOrderId) {
+  if (!booking.razorpay_order_id || booking.razorpay_order_id !== expectedOrderId) {
     return {
       valid: false,
-      error: "Order ID does not match the booking record.",
+      error: "Order ID does not match the stored booking order ID.",
       expectedAmountPaise,
     };
   }
@@ -102,6 +114,14 @@ export function validateRazorpayPaymentForBooking(
     return {
       valid: false,
       error: "Payment details could not be verified with Razorpay.",
+      expectedAmountPaise,
+    };
+  }
+
+  if (!payment.id || (expectedPaymentId && payment.id !== expectedPaymentId)) {
+    return {
+      valid: false,
+      error: "Payment ID mismatch.",
       expectedAmountPaise,
     };
   }
@@ -264,6 +284,39 @@ export async function checkBookingAvailability(
   return { available: true, roomsRemaining };
 }
 
+export async function flagCapturedPaymentForManualReview(
+  supabase: any,
+  booking: Pick<BookingRecord, "id" | "booking_ref" | "status" | "total_amount">,
+  params: {
+    orderId: string;
+    paymentId?: string;
+    reason: string;
+    source: "verify" | "webhook";
+  }
+): Promise<void> {
+  try {
+    await supabase.from("audit_logs").insert({
+      action: "UNRESOLVED_CAPTURED_PAYMENT_REVIEW",
+      entity_type: "booking",
+      entity_id: booking.booking_ref,
+      user_email: "system",
+      changes: {
+        outcome: "blocked",
+        source: params.source,
+        bookingId: booking.id,
+        bookingStatus: booking.status,
+        orderId: params.orderId,
+        paymentId: params.paymentId || null,
+        totalAmount: booking.total_amount,
+        details: params.reason,
+      },
+      created_at: new Date().toISOString(),
+    });
+  } catch {
+    // Non-blocking audit log fallback
+  }
+}
+
 export async function confirmBookingAndReservationInDb(
   supabase: any,
   booking: BookingRecord,
@@ -275,6 +328,18 @@ export async function confirmBookingAndReservationInDb(
   }
 ): Promise<{ success: boolean; targetStatus: string; error?: string }> {
   const previousStatus = booking.status;
+  if (
+    previousStatus === "paid" &&
+    booking.razorpay_payment_id &&
+    booking.razorpay_payment_id !== params.paymentId
+  ) {
+    return {
+      success: false,
+      targetStatus: previousStatus,
+      error: "Conflicting payment ID for an already paid booking.",
+    };
+  }
+
   const paidAt = booking.paid_at || params.paidAt || new Date().toISOString();
   const isAlreadyOperational = ["checked_in", "checked_out"].includes(previousStatus);
   const targetStatus = isAlreadyOperational ? previousStatus : "paid";
@@ -400,7 +465,6 @@ async function rollbackBookingStatus(supabase: any, booking: BookingRecord, prev
 export interface VerifyPaymentDeps {
   verifySignature: (params: { orderId: string; paymentId: string; signature: string }) => boolean;
   getPayment: (paymentId: string) => Promise<RazorpayPaymentEntity>;
-  capturePayment: (paymentId: string, amountPaise: number, currency?: string) => Promise<RazorpayPaymentEntity>;
   isTestMode: () => boolean;
   getSupabase: () => any;
   revalidate?: () => void;
@@ -462,15 +526,15 @@ export async function processVerifyPayment(
     };
   }
 
-  if (booking.razorpay_order_id && booking.razorpay_order_id !== razorpay_order_id) {
+  if (!booking.razorpay_order_id || booking.razorpay_order_id !== razorpay_order_id) {
     return {
       status: 400,
-      body: { success: false, error: "Order ID does not match the booking record." },
+      body: { success: false, error: "Order ID does not match the stored booking order ID." },
     };
   }
 
   const now = deps.now ? deps.now() : new Date();
-  const isExpiredOrCancelled = isBookingExpired(booking, now) || isBookingCancelled(booking);
+  const isInactiveOrExpired = isBookingInactiveOrExpired(booking, now);
 
   let paymentDetails: RazorpayPaymentEntity | null = null;
   try {
@@ -489,60 +553,44 @@ export async function processVerifyPayment(
     };
   }
 
-  if (paymentDetails.status === "authorized") {
-    if (isExpiredOrCancelled) {
-      return {
-        status: 409,
-        body: {
-          success: false,
-          error: "Reservation hold has expired or was cancelled. Manual capture is not permitted.",
-        },
-      };
-    }
-
-    const expectedAmountPaise = getExpectedAmountPaise(booking.total_amount);
-    const paymentCurrency = String(paymentDetails.currency || "").toUpperCase();
-    if (
-      paymentDetails.order_id !== razorpay_order_id ||
-      paymentCurrency !== "INR" ||
-      Number(paymentDetails.amount) !== expectedAmountPaise
-    ) {
-      return {
-        status: 400,
-        body: {
-          success: false,
-          error: "Payment order, currency, or amount mismatch. Capture aborted.",
-        },
-      };
-    }
-
-    try {
-      const captured = await deps.capturePayment(razorpay_payment_id, expectedAmountPaise, "INR");
-      paymentDetails = captured;
-    } catch {
-      return {
-        status: 502,
-        body: { success: false, error: "Payment capture failed. Booking was not confirmed." },
-      };
-    }
-  }
-
-  const validation = validateRazorpayPaymentForBooking(paymentDetails, booking, razorpay_order_id);
+  const validation = validateRazorpayPaymentForBooking(
+    paymentDetails,
+    booking,
+    razorpay_order_id,
+    razorpay_payment_id
+  );
   if (!validation.valid) {
+    if (paymentDetails.status === "captured") {
+      await flagCapturedPaymentForManualReview(supabase, booking, {
+        orderId: razorpay_order_id,
+        paymentId: razorpay_payment_id,
+        reason: validation.error || "Captured payment failed validation",
+        source: "verify",
+      });
+    }
     return {
       status: 400,
       body: { success: false, error: validation.error || "Payment verification failed." },
     };
   }
 
-  if (isExpiredOrCancelled) {
+  if (isInactiveOrExpired) {
     const availability = await checkBookingAvailability(supabase, booking, now);
     if (!availability.available) {
+      await flagCapturedPaymentForManualReview(supabase, booking, {
+        orderId: razorpay_order_id,
+        paymentId: razorpay_payment_id,
+        reason: `Captured payment on ${booking.status} booking with no availability: ${availability.error || "inventory exhausted"}`,
+        source: "verify",
+      });
       return {
         status: 409,
         body: {
           success: false,
-          error: availability.error || "Room availability is no longer available for this expired or cancelled booking.",
+          flaggedForReview: true,
+          error:
+            availability.error ||
+            "Room availability is no longer available for this booking. Payment has been flagged for manual review.",
         },
       };
     }
@@ -555,8 +603,16 @@ export async function processVerifyPayment(
   });
 
   if (!dbResult.success) {
+    if (dbResult.error?.includes("Conflicting payment ID")) {
+      await flagCapturedPaymentForManualReview(supabase, booking, {
+        orderId: razorpay_order_id,
+        paymentId: razorpay_payment_id,
+        reason: dbResult.error,
+        source: "verify",
+      });
+    }
     return {
-      status: 500,
+      status: dbResult.error?.includes("Conflicting payment ID") ? 409 : 500,
       body: { success: false, error: dbResult.error || "Database confirmation failed." },
     };
   }
@@ -666,27 +722,43 @@ export async function processRazorpayWebhookEvent(
       }
     }
 
-    const validation = validateRazorpayPaymentForBooking(verifiedPayment, booking, orderId);
+    const validation = validateRazorpayPaymentForBooking(verifiedPayment, booking, orderId, paymentId);
     if (!validation.valid) {
+      if (verifiedPayment?.status === "captured") {
+        await flagCapturedPaymentForManualReview(supabase, booking, {
+          orderId,
+          paymentId: paymentId || verifiedPayment?.id,
+          reason: validation.error || "Webhook captured payment failed validation",
+          source: "webhook",
+        });
+      }
       return {
         status: 200,
         body: {
           status: "ok",
           rejected: validation.error || "Payment validation failed",
+          flaggedForReview: verifiedPayment?.status === "captured",
           bookingRef: booking.booking_ref,
         },
       };
     }
 
     const now = deps.now ? deps.now() : new Date();
-    if (!alreadyConfirmed && (isBookingExpired(booking, now) || isBookingCancelled(booking))) {
+    if (!alreadyConfirmed && isBookingInactiveOrExpired(booking, now)) {
       const availability = await checkBookingAvailability(supabase, booking, now);
       if (!availability.available) {
+        await flagCapturedPaymentForManualReview(supabase, booking, {
+          orderId,
+          paymentId: paymentId || verifiedPayment?.id,
+          reason: `Webhook captured payment on ${booking.status} booking with no availability: ${availability.error || "inventory exhausted"}`,
+          source: "webhook",
+        });
         return {
           status: 200,
           body: {
             status: "ok",
             rejected: "availability_exhausted",
+            flaggedForReview: true,
             error: availability.error,
             bookingRef: booking.booking_ref,
           },
@@ -694,14 +766,32 @@ export async function processRazorpayWebhookEvent(
       }
     }
 
+    const resolvedPaymentId = paymentId || verifiedPayment?.id || booking.razorpay_payment_id || "";
     const dbResult = await confirmBookingAndReservationInDb(supabase, booking, {
       orderId,
-      paymentId: paymentId || booking.razorpay_payment_id || verifiedPayment?.id || "",
+      paymentId: resolvedPaymentId,
       paymentMethod: verifiedPayment?.method || booking.payment_method || "online",
       paidAt: now.toISOString(),
     });
 
     if (!dbResult.success) {
+      if (dbResult.error?.includes("Conflicting payment ID")) {
+        await flagCapturedPaymentForManualReview(supabase, booking, {
+          orderId,
+          paymentId: resolvedPaymentId,
+          reason: dbResult.error,
+          source: "webhook",
+        });
+        return {
+          status: 200,
+          body: {
+            status: "ok",
+            rejected: "conflicting_payment_id",
+            flaggedForReview: true,
+            bookingRef: booking.booking_ref,
+          },
+        };
+      }
       return {
         status: 500,
         body: {

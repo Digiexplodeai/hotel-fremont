@@ -11,7 +11,7 @@ import { DEFAULT_ROOM_TYPES, HOTEL_CONFIG, RoomTypeConfig } from "@/config/hotel
 export const PAYMENT_CONFIG = {
   PAYMENT_MODE: "full" as const,
   CURRENCY: "INR" as const,
-  HOLD_MINUTES: 20, // Unpaid pending reservations expire after 20 minutes
+  HOLD_MINUTES: 12, // Unpaid pending reservations expire after 12 minutes
   GST_THRESHOLD: 7500, // Rs 7,500 threshold
   GST_RATE_LOW: 0.05, // 5% GST for base tariff <= Rs 7,500
   GST_RATE_HIGH: 0.18, // 18% GST for base tariff > Rs 7,500

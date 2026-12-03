@@ -79,37 +79,6 @@ export async function getRazorpayPayment(paymentId: string): Promise<any> {
 }
 
 /**
- * Captures an authorized Razorpay payment directly via API.
- */
-export async function captureRazorpayPayment(
-  paymentId: string,
-  amountPaise: number,
-  currency = "INR"
-): Promise<any> {
-  const { keyId, keySecret } = getRazorpayCredentials();
-  const authHeader = Buffer.from(`${keyId}:${keySecret}`).toString("base64");
-
-  const response = await fetch(`https://api.razorpay.com/v1/payments/${paymentId}/capture`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Basic ${authHeader}`,
-    },
-    body: JSON.stringify({
-      amount: amountPaise,
-      currency,
-    }),
-  });
-
-  if (!response.ok) {
-    const errorBody = await response.text().catch(() => "");
-    throw new Error(`Razorpay payment capture failed for ${paymentId}: ${response.status} ${errorBody}`);
-  }
-
-  return await response.json();
-}
-
-/**
  * Creates an order directly with the Razorpay API.
  * Uses HTTP Basic Authentication with server-only key & secret.
  */

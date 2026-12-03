@@ -192,7 +192,17 @@ export async function POST(req: NextRequest) {
     }
 
     // 4. Supabase verification & Concurrency Check
-    if (supabase) {
+    if (!supabase) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: "Booking service is temporarily unavailable. Please try again in a moment.",
+        },
+        { status: 503 }
+      );
+    }
+
+    {
       // Clean up stale pending bookings first
       try {
         await supabase
@@ -328,39 +338,44 @@ export async function POST(req: NextRequest) {
       notes: orderNotes,
     });
 
-    // 8. Store pending booking in Supabase
-    if (supabase) {
-      const { error: insertError } = await supabase.from("bookings").insert({
-        booking_ref: bookingRef,
-        access_token: accessToken,
-        guest_name: guestName.trim(),
-        phone: phoneValidation.cleanPhone,
-        email: email.trim().toLowerCase(),
-        room_category: room.code,
-        rooms_requested: parsedRooms,
-        rooms_count: parsedRooms,
-        check_in: checkIn,
-        check_out: checkOut,
-        nights: price.nights,
-        guests: parsedGuests,
-        meal_plan: price.mealPlan,
-        occupancy: price.occupancy,
-        rate_per_night: price.ratePerNight,
-        base_amount: price.baseAmount,
-        gst_percent: price.gstPercent,
-        gst_amount: price.gstAmount,
-        total_amount: price.totalAmount,
-        amount_paid: 0,
-        currency: PAYMENT_CONFIG.CURRENCY,
-        status: "pending",
-        razorpay_order_id: order.id,
-        special_requests: specialRequests ? String(specialRequests).trim() : null,
-        expires_at: expiresAt,
-      });
+    // 8. Store pending booking in Supabase (required before allowing checkout)
+    const { error: insertError } = await supabase.from("bookings").insert({
+      booking_ref: bookingRef,
+      access_token: accessToken,
+      guest_name: guestName.trim(),
+      phone: phoneValidation.cleanPhone,
+      email: email.trim().toLowerCase(),
+      room_category: room.code,
+      rooms_requested: parsedRooms,
+      rooms_count: parsedRooms,
+      check_in: checkIn,
+      check_out: checkOut,
+      nights: price.nights,
+      guests: parsedGuests,
+      meal_plan: price.mealPlan,
+      occupancy: price.occupancy,
+      rate_per_night: price.ratePerNight,
+      base_amount: price.baseAmount,
+      gst_percent: price.gstPercent,
+      gst_amount: price.gstAmount,
+      total_amount: price.totalAmount,
+      amount_paid: 0,
+      currency: PAYMENT_CONFIG.CURRENCY,
+      status: "pending",
+      razorpay_order_id: order.id,
+      special_requests: specialRequests ? String(specialRequests).trim() : null,
+      expires_at: expiresAt,
+    });
 
-      if (insertError) {
-        console.error("[Supabase Bookings Insert Error]:", insertError);
-      }
+    if (insertError) {
+      console.error("[Supabase Bookings Insert Error]:", insertError);
+      return NextResponse.json(
+        {
+          success: false,
+          error: "Unable to create booking record. Please try again.",
+        },
+        { status: 500 }
+      );
     }
 
     return NextResponse.json({
