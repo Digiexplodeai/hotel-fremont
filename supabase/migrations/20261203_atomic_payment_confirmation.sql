@@ -26,6 +26,7 @@ CREATE OR REPLACE FUNCTION public.confirm_booking_payment_atomic(
 RETURNS JSONB
 LANGUAGE plpgsql
 SECURITY DEFINER
+SET search_path = public, pg_temp
 AS $$
 DECLARE
   v_booking public.bookings%ROWTYPE;
@@ -147,6 +148,7 @@ CREATE OR REPLACE FUNCTION public.claim_booking_confirmation_email(
 RETURNS BOOLEAN
 LANGUAGE plpgsql
 SECURITY DEFINER
+SET search_path = public, pg_temp
 AS $$
 DECLARE
   v_claimed_id UUID;
@@ -166,3 +168,10 @@ BEGIN
   RETURN v_claimed_id IS NOT NULL;
 END;
 $$;
+
+-- 4. Restrict execution strictly to service_role (revoke from PUBLIC, anon, authenticated)
+REVOKE ALL ON FUNCTION public.confirm_booking_payment_atomic(UUID, TEXT, TEXT, TEXT, TIMESTAMPTZ, TEXT) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.confirm_booking_payment_atomic(UUID, TEXT, TEXT, TEXT, TIMESTAMPTZ, TEXT) TO service_role;
+
+REVOKE ALL ON FUNCTION public.claim_booking_confirmation_email(UUID, INTEGER) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.claim_booking_confirmation_email(UUID, INTEGER) TO service_role;

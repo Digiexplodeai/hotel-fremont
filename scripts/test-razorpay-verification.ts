@@ -69,6 +69,64 @@ function createMockSupabase(opts: MockDbOptions = {}) {
   let bookingUpdateFailuresLeft = opts.failBookingUpdateCount ?? 0;
 
   const supabase = {
+    rpc(fnName: string, args: Record<string, any>) {
+      if (fnName === "confirm_booking_payment_atomic") {
+        if (opts.failBookingUpdate || bookingUpdateFailuresLeft > 0) {
+          if (bookingUpdateFailuresLeft > 0) bookingUpdateFailuresLeft -= 1;
+          return Promise.resolve({ data: null, error: { message: "Booking update failed" } });
+        }
+        if (opts.failReservationInsert) {
+          // Atomic transaction: if reservation insert fails, booking is NOT updated
+          return Promise.resolve({ data: null, error: { message: "Reservation insert failed" } });
+        }
+        const b = opts.booking;
+        if (!b || b.id !== args.p_booking_id) {
+          return Promise.resolve({ data: { success: false, error: "Booking record not found." }, error: null });
+        }
+        if (!b.razorpay_order_id || b.razorpay_order_id !== args.p_order_id) {
+          return Promise.resolve({ data: { success: false, error: "Order ID does not match stored booking order ID." }, error: null });
+        }
+        if (b.status === "paid" && b.razorpay_payment_id && b.razorpay_payment_id !== args.p_payment_id) {
+          return Promise.resolve({ data: { success: false, error: "Conflicting payment ID for an already paid booking." }, error: null });
+        }
+        const targetStatus = ["checked_in", "checked_out"].includes(b.status) ? b.status : "paid";
+        const updatePayload = {
+          status: targetStatus,
+          amount_paid: b.total_amount,
+          razorpay_payment_id: args.p_payment_id,
+          payment_method: args.p_payment_method,
+          paid_at: b.paid_at || args.p_paid_at,
+        };
+        Object.assign(b, updatePayload);
+        bookingUpdates.push({ filters: { id: b.id }, payload: updatePayload });
+        if (!opts.existingReservation) {
+          reservationInserts.push({
+            reference_code: b.booking_ref,
+            status: "confirmed",
+            razorpay_order_id: args.p_order_id,
+            razorpay_payment_id: args.p_payment_id,
+          });
+          opts.existingReservation = { id: "res-uuid-1" };
+        } else {
+          reservationUpdates.push({ filters: { id: opts.existingReservation.id }, payload: { status: "confirmed" } });
+        }
+        return Promise.resolve({ data: { success: true, targetStatus, bookingRef: b.booking_ref }, error: null });
+      }
+
+      if (fnName === "claim_booking_confirmation_email") {
+        const b = opts.booking;
+        if (!b || b.id !== args.p_booking_id) {
+          return Promise.resolve({ data: false, error: null });
+        }
+        if (b.confirmation_email_sent === true || b.confirmation_email_claimed_at) {
+          return Promise.resolve({ data: false, error: null });
+        }
+        b.confirmation_email_claimed_at = new Date().toISOString();
+        return Promise.resolve({ data: true, error: null });
+      }
+
+      return Promise.resolve({ data: null, error: { code: "42883", message: `Unknown RPC ${fnName}` } });
+    },
     from(table: string) {
       const state: {
         mode: "select" | "update" | "insert";
@@ -468,7 +526,7 @@ test("webhook: sends email only after DB confirmation, retries failed email safe
     },
   });
 
-  // Attempt 1: DB succeeds, email delivery fails across all 3 retry attempts -> claim released, confirmation_email_sent stays false
+  // Attempt 1: DB succeeds, email delivery fails across all 3 retry attempts -> returns 500 (retryable), claim released, confirmation_email_sent stays false
   const res1 = await processRazorpayWebhookEvent(payload, "valid_sig", {
     verifyWebhookSignature: () => true,
     getPayment: async () => makePayment(),
@@ -482,7 +540,8 @@ test("webhook: sends email only after DB confirmation, retries failed email safe
     },
   });
 
-  assert.equal(res1.status, 200);
+  assert.equal(res1.status, 500);
+  assert.equal(res1.body.retry, true);
   assert.equal(emailAttempts, 3);
   assert.equal(booking.confirmation_email_sent, false);
   assert.equal(booking.confirmation_email_claimed_at, null);
@@ -681,4 +740,30 @@ test("webhook: retries temporary DB and email failures safely", async () => {
   assert.equal(booking.status, "paid");
   assert.equal(emailAttempts, 2);
   assert.equal(booking.confirmation_email_sent, true);
+});
+
+test("verify: fails cleanly without non-atomic fallback if atomic RPC is unavailable", async () => {
+  const booking = makeBooking();
+  const db = createMockSupabase({ booking });
+  const supabaseWithoutRpc = { from: db.supabase.from };
+
+  const res = await processVerifyPayment(
+    {
+      razorpay_order_id: "order_123",
+      razorpay_payment_id: "pay_123",
+      razorpay_signature: "sig_valid",
+    },
+    {
+      verifySignature: () => true,
+      getPayment: async () => makePayment(),
+      isTestMode: () => true,
+      getSupabase: () => supabaseWithoutRpc,
+    }
+  );
+
+  assert.equal(res.status, 500);
+  assert.equal(res.body.success, false);
+  assert.equal(booking.status, "pending");
+  assert.equal(db.bookingUpdates.length, 0);
+  assert.equal(db.reservationInserts.length, 0);
 });

@@ -407,158 +407,51 @@ async function executeConfirmBookingAndReservationInDb(
   const paidAt = booking.paid_at || params.paidAt || new Date().toISOString();
   const isAlreadyOperational = ["checked_in", "checked_out"].includes(previousStatus);
   const targetStatus = isAlreadyOperational ? previousStatus : "paid";
-  const nowIso = new Date().toISOString();
   const room = resolveRoomConfig(booking.room_category);
   const roomName = room?.name || booking.room_category;
 
-  // Prefer single-transaction PostgreSQL RPC when available
-  if (typeof supabase.rpc === "function") {
-    try {
-      const { data: rpcData, error: rpcErr } = await supabase.rpc("confirm_booking_payment_atomic", {
-        p_booking_id: booking.id,
-        p_order_id: params.orderId,
-        p_payment_id: params.paymentId,
-        p_payment_method: params.paymentMethod || "online",
-        p_paid_at: paidAt,
-        p_room_name: roomName,
-      });
-
-      if (!rpcErr && rpcData) {
-        if (rpcData.success) {
-          return { success: true, targetStatus: rpcData.targetStatus || targetStatus };
-        }
-        return {
-          success: false,
-          targetStatus,
-          error: rpcData.error || "Atomic booking confirmation rejected.",
-        };
-      }
-
-      const code = rpcErr?.code || "";
-      const isMissingRpc = code === "42883" || code === "PGRST202" || String(rpcErr?.message || "").includes("Could not find the function");
-      if (rpcErr && !isMissingRpc) {
-        return {
-          success: false,
-          targetStatus,
-          error: rpcErr.message || "Atomic booking confirmation failed.",
-        };
-      }
-    } catch {
-      // Fall back to application-level compensating transaction
-    }
-  }
-
-  const { error: updateError } = await supabase
-    .from("bookings")
-    .update({
-      status: targetStatus,
-      amount_paid: booking.total_amount,
-      razorpay_payment_id: params.paymentId,
-      payment_method: params.paymentMethod,
-      paid_at: paidAt,
-      updated_at: nowIso,
-    })
-    .eq("id", booking.id);
-
-  if (updateError) {
+  if (typeof supabase.rpc !== "function") {
     return {
       success: false,
       targetStatus,
-      error: updateError.message || "Failed to update booking record.",
+      error: "Atomic booking confirmation RPC is unavailable.",
     };
   }
 
-  const { data: existingRes, error: resFetchErr } = await supabase
-    .from("reservations")
-    .select("id")
-    .eq("reference_code", booking.booking_ref)
-    .maybeSingle();
-
-  if (resFetchErr) {
-    await rollbackBookingStatus(supabase, booking, previousStatus);
-    return {
-      success: false,
-      targetStatus,
-      error: resFetchErr.message || "Failed to query reservation record.",
-    };
-  }
-
-  if (!existingRes) {
-    const { error: insertErr } = await supabase.from("reservations").insert({
-      reference_code: booking.booking_ref,
-      full_name: booking.guest_name,
-      phone: booking.phone,
-      email: booking.email,
-      room_type: roomName,
-      room_type_code: booking.room_category,
-      rooms_requested: booking.rooms_requested || 1,
-      check_in: booking.check_in,
-      check_out: booking.check_out,
-      guests: booking.guests || 1,
-      estimated_total: booking.total_amount,
-      amount_paid: booking.total_amount,
-      status: "confirmed",
-      channel: "razorpay",
-      special_request: booking.special_requests,
-      razorpay_order_id: params.orderId,
-      razorpay_payment_id: params.paymentId,
-      payment_method: params.paymentMethod,
-      paid_at: paidAt,
+  try {
+    const { data: rpcData, error: rpcErr } = await supabase.rpc("confirm_booking_payment_atomic", {
+      p_booking_id: booking.id,
+      p_order_id: params.orderId,
+      p_payment_id: params.paymentId,
+      p_payment_method: params.paymentMethod || "online",
+      p_paid_at: paidAt,
+      p_room_name: roomName,
     });
 
-    if (insertErr) {
-      await rollbackBookingStatus(supabase, booking, previousStatus);
+    if (rpcErr) {
       return {
         success: false,
         targetStatus,
-        error: insertErr.message || "Failed to create reservation record.",
+        error: rpcErr.message || "Atomic booking confirmation failed.",
       };
     }
-  } else {
-    const { error: resUpdateErr } = await supabase
-      .from("reservations")
-      .update({
-        status: "confirmed",
-        channel: "razorpay",
-        estimated_total: booking.total_amount,
-        amount_paid: booking.total_amount,
-        razorpay_order_id: params.orderId,
-        razorpay_payment_id: params.paymentId,
-        payment_method: params.paymentMethod,
-        paid_at: paidAt,
-        updated_at: nowIso,
-      })
-      .eq("id", existingRes.id);
 
-    if (resUpdateErr) {
-      await rollbackBookingStatus(supabase, booking, previousStatus);
+    if (!rpcData || rpcData.success !== true) {
       return {
         success: false,
         targetStatus,
-        error: resUpdateErr.message || "Failed to update reservation record.",
+        error: rpcData?.error || "Atomic booking confirmation rejected.",
       };
     }
-  }
 
-  return { success: true, targetStatus };
-}
-
-async function rollbackBookingStatus(supabase: any, booking: BookingRecord, previousStatus: string) {
-  if (["checked_in", "checked_out", "paid"].includes(previousStatus)) return;
-  try {
-    await supabase
-      .from("bookings")
-      .update({
-        status: previousStatus,
-        amount_paid: 0,
-        razorpay_payment_id: booking.razorpay_payment_id ?? null,
-        payment_method: booking.payment_method ?? null,
-        paid_at: booking.paid_at ?? null,
-        updated_at: new Date().toISOString(),
-      })
-      .eq("id", booking.id);
-  } catch {
-    // Best-effort rollback
+    return { success: true, targetStatus: rpcData.targetStatus || targetStatus };
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : "Atomic booking confirmation exception.";
+    return {
+      success: false,
+      targetStatus,
+      error: message,
+    };
   }
 }
 
@@ -768,38 +661,26 @@ export interface WebhookDeps {
   retryDelayMs?: number;
 }
 
-async function claimConfirmationEmail(supabase: any, bookingId: string): Promise<boolean> {
-  if (typeof supabase.rpc === "function") {
-    try {
-      const { data, error } = await supabase.rpc("claim_booking_confirmation_email", {
-        p_booking_id: bookingId,
-        p_stale_after_seconds: 120,
-      });
-      if (!error && typeof data === "boolean") {
-        return data;
-      }
-    } catch {
-      // Fall back to conditional update
-    }
+async function claimConfirmationEmail(
+  supabase: any,
+  bookingId: string
+): Promise<{ claimed: boolean; error?: string }> {
+  if (typeof supabase.rpc !== "function") {
+    return { claimed: false, error: "Email claim RPC is unavailable." };
   }
 
   try {
-    const nowIso = new Date().toISOString();
-    const { data, error } = await supabase
-      .from("bookings")
-      .update({
-        confirmation_email_claimed_at: nowIso,
-        updated_at: nowIso,
-      })
-      .eq("id", bookingId)
-      .eq("confirmation_email_sent", false)
-      .is("confirmation_email_claimed_at", null)
-      .select("id");
-
-    if (error) return false;
-    return Array.isArray(data) && data.length > 0;
-  } catch {
-    return false;
+    const { data, error } = await supabase.rpc("claim_booking_confirmation_email", {
+      p_booking_id: bookingId,
+      p_stale_after_seconds: 120,
+    });
+    if (error) {
+      return { claimed: false, error: error.message || "Failed to claim confirmation email lock." };
+    }
+    return { claimed: data === true };
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : "Failed to claim confirmation email lock.";
+    return { claimed: false, error: message };
   }
 }
 
@@ -982,8 +863,19 @@ export async function processRazorpayWebhookEvent(
     } catch {}
 
     if (booking.confirmation_email_sent !== true) {
-      const claimed = await claimConfirmationEmail(supabase, booking.id);
-      if (!claimed) {
+      const claimResult = await claimConfirmationEmail(supabase, booking.id);
+      if (claimResult.error) {
+        return {
+          status: 500,
+          body: {
+            status: "error",
+            retry: true,
+            error: claimResult.error,
+          },
+        };
+      }
+
+      if (!claimResult.claimed) {
         return {
           status: 200,
           body: {
@@ -1024,19 +916,46 @@ export async function processRazorpayWebhookEvent(
         );
 
         if (emailResult?.customerSent || emailResult?.success) {
-          await supabase
+          const { error: markSentErr } = await supabase
             .from("bookings")
             .update({
               confirmation_email_sent: true,
               confirmation_email_sent_at: new Date().toISOString(),
             })
             .eq("id", booking.id);
+
+          if (markSentErr) {
+            return {
+              status: 500,
+              body: {
+                status: "error",
+                retry: true,
+                error: "Failed to persist confirmation email status.",
+              },
+            };
+          }
         } else {
           await releaseConfirmationEmailClaim(supabase, booking.id);
+          return {
+            status: 500,
+            body: {
+              status: "error",
+              retry: true,
+              error: "Confirmation email delivery failed. Safe to retry.",
+            },
+          };
         }
       } catch {
         // Release claim so a subsequent webhook retry can safely attempt email delivery
         await releaseConfirmationEmailClaim(supabase, booking.id);
+        return {
+          status: 500,
+          body: {
+            status: "error",
+            retry: true,
+            error: "Confirmation email delivery failed. Safe to retry.",
+          },
+        };
       }
     }
 
