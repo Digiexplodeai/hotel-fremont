@@ -1,88 +1,45 @@
-import { MetadataRoute } from 'next';
-import { siteConfig } from '@/lib/site-config';
+import { MetadataRoute } from "next";
+import { siteConfig } from "@/lib/site-config";
 
 export default function sitemap(): MetadataRoute.Sitemap {
   const baseUrl = siteConfig.siteUrl;
-  const now = new Date();
 
   return [
     {
       url: baseUrl,
-      lastModified: now,
-      changeFrequency: 'weekly',
+      lastModified: new Date("2026-12-03T04:51:00.000Z"),
+      changeFrequency: "weekly",
       priority: 1.0,
     },
     {
-      url: `${baseUrl}/privacy-policy`,
-      lastModified: now,
-      changeFrequency: 'monthly',
-      priority: 0.5,
-    },
-    {
-      url: `${baseUrl}/terms-and-conditions`,
-      lastModified: now,
-      changeFrequency: 'monthly',
-      priority: 0.5,
+      url: `${baseUrl}/contact-us`,
+      lastModified: new Date("2026-11-20T12:07:35.000Z"),
+      changeFrequency: "monthly",
+      priority: 0.7,
     },
     {
       url: `${baseUrl}/cancellation-refund-policy`,
-      lastModified: now,
-      changeFrequency: 'monthly',
+      lastModified: new Date("2026-11-26T08:23:31.000Z"),
+      changeFrequency: "monthly",
       priority: 0.6,
     },
     {
+      url: `${baseUrl}/terms-and-conditions`,
+      lastModified: new Date("2026-11-26T09:24:17.000Z"),
+      changeFrequency: "monthly",
+      priority: 0.5,
+    },
+    {
+      url: `${baseUrl}/privacy-policy`,
+      lastModified: new Date("2026-11-20T12:07:35.000Z"),
+      changeFrequency: "monthly",
+      priority: 0.5,
+    },
+    {
       url: `${baseUrl}/shipping-policy`,
-      lastModified: now,
-      changeFrequency: 'monthly',
+      lastModified: new Date("2026-11-23T05:25:42.000Z"),
+      changeFrequency: "monthly",
       priority: 0.4,
-    },
-    {
-      url: `${baseUrl}/contact-us`,
-      lastModified: now,
-      changeFrequency: 'monthly',
-      priority: 0.7,
-    },
-    {
-      url: `${baseUrl}/#rooms`,
-      lastModified: now,
-      changeFrequency: 'weekly',
-      priority: 0.9,
-    },
-    {
-      url: `${baseUrl}/#dining`,
-      lastModified: now,
-      changeFrequency: 'monthly',
-      priority: 0.8,
-    },
-    {
-      url: `${baseUrl}/#events`,
-      lastModified: now,
-      changeFrequency: 'monthly',
-      priority: 0.8,
-    },
-    {
-      url: `${baseUrl}/#amenities`,
-      lastModified: now,
-      changeFrequency: 'monthly',
-      priority: 0.7,
-    },
-    {
-      url: `${baseUrl}/#gallery`,
-      lastModified: now,
-      changeFrequency: 'monthly',
-      priority: 0.7,
-    },
-    {
-      url: `${baseUrl}/#location`,
-      lastModified: now,
-      changeFrequency: 'monthly',
-      priority: 0.8,
-    },
-    {
-      url: `${baseUrl}/#contact`,
-      lastModified: now,
-      changeFrequency: 'monthly',
-      priority: 0.8,
     },
   ];
 }
