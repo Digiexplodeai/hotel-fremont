@@ -151,6 +151,7 @@ export default function BookingModal({
   // Submission State
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [processingMessage, setProcessingMessage] = useState<string | null>(null);
 
   // 1. Fetch live Room Types on mount / initialData change
   useEffect(() => {
@@ -547,10 +548,17 @@ export default function BookingModal({
             const verifyData = await verifyRes.json();
             if (verifyData.success) {
               window.location.href = `/booking-confirmation/${orderData.bookingRef}?t=${orderData.accessToken}`;
+            } else if (verifyData.paymentProcessing) {
+              setErrorMessage(null);
+              setProcessingMessage(
+                verifyData.error ||
+                  "Your payment is currently being processed by your bank/Razorpay. Please do not pay again — your booking will confirm automatically once captured."
+              );
+              setIsSubmitting(false);
             } else {
               setErrorMessage(
                 verifyData.error ||
-                  "Payment received, but confirmation sync took longer than usual. Please check your email inbox."
+                  "Payment verification could not be completed. Please contact the front desk before attempting another payment."
               );
               setIsSubmitting(false);
             }
@@ -726,6 +734,14 @@ export default function BookingModal({
               </div>
             </div>
           </div>
+
+          {/* Payment Processing Notice */}
+          {processingMessage && (
+            <div className="shrink-0 mb-4 p-3 rounded-xl bg-amber-950/60 border border-amber-500/40 text-amber-200 text-xs flex items-center gap-2.5">
+              <Loader2 className="w-4 h-4 text-amber-400 shrink-0 animate-spin" />
+              <span className="flex-1">{processingMessage}</span>
+            </div>
+          )}
 
           {/* Feedback & Error Toast */}
           {errorMessage && (
@@ -1545,7 +1561,7 @@ export default function BookingModal({
 
                     <button
                       type="submit"
-                      disabled={isSubmitting || !agreedToPolicy || isCurrentRoomSoldOut || isEntireHotelSoldOut}
+                      disabled={isSubmitting || Boolean(processingMessage) || !agreedToPolicy || isCurrentRoomSoldOut || isEntireHotelSoldOut}
                       className="flex-1 py-4 rounded-xl bg-[#E02B1D] hover:bg-[#c82215] disabled:opacity-40 disabled:cursor-not-allowed text-white font-bold text-xs uppercase tracking-[0.16em] shadow-[0_4px_25px_rgba(224,43,29,0.5)] transition-all duration-300 flex items-center justify-center space-x-2 cursor-pointer"
                     >
                       {isSubmitting ? (

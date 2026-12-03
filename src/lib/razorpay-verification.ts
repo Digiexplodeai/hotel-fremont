@@ -46,6 +46,46 @@ export interface BookingRecord {
   special_requests?: string | null;
   confirmation_email_sent?: boolean | null;
   confirmation_email_sent_at?: string | null;
+  confirmation_email_claimed_at?: string | null;
+}
+
+function sleep(ms: number): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+export async function withRetry<T>(
+  fn: () => Promise<T>,
+  options: {
+    maxAttempts?: number;
+    baseDelayMs?: number;
+    shouldRetry?: (result: T) => boolean;
+    shouldRetryError?: (err: unknown) => boolean;
+  } = {}
+): Promise<T> {
+  const maxAttempts = options.maxAttempts ?? 3;
+  const baseDelayMs = options.baseDelayMs ?? 150;
+  let lastError: unknown;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      const result = await fn();
+      if (options.shouldRetry && options.shouldRetry(result) && attempt < maxAttempts) {
+        await sleep(baseDelayMs * attempt);
+        continue;
+      }
+      return result;
+    } catch (err) {
+      lastError = err;
+      const retryable = options.shouldRetryError ? options.shouldRetryError(err) : true;
+      if (!retryable || attempt >= maxAttempts) {
+        throw err;
+      }
+      await sleep(baseDelayMs * attempt);
+    }
+  }
+
+  throw lastError;
 }
 
 export interface PaymentValidationResult {
@@ -325,6 +365,30 @@ export async function confirmBookingAndReservationInDb(
     paymentId: string;
     paymentMethod: string;
     paidAt?: string;
+    retryDelayMs?: number;
+  }
+): Promise<{ success: boolean; targetStatus: string; error?: string }> {
+  return withRetry(
+    () => executeConfirmBookingAndReservationInDb(supabase, booking, params),
+    {
+      maxAttempts: 3,
+      baseDelayMs: params.retryDelayMs ?? 150,
+      shouldRetry: (res) =>
+        !res.success &&
+        !res.error?.includes("Conflicting payment ID") &&
+        !res.error?.includes("Order ID does not match"),
+    }
+  );
+}
+
+async function executeConfirmBookingAndReservationInDb(
+  supabase: any,
+  booking: BookingRecord,
+  params: {
+    orderId: string;
+    paymentId: string;
+    paymentMethod: string;
+    paidAt?: string;
   }
 ): Promise<{ success: boolean; targetStatus: string; error?: string }> {
   const previousStatus = booking.status;
@@ -344,6 +408,45 @@ export async function confirmBookingAndReservationInDb(
   const isAlreadyOperational = ["checked_in", "checked_out"].includes(previousStatus);
   const targetStatus = isAlreadyOperational ? previousStatus : "paid";
   const nowIso = new Date().toISOString();
+  const room = resolveRoomConfig(booking.room_category);
+  const roomName = room?.name || booking.room_category;
+
+  // Prefer single-transaction PostgreSQL RPC when available
+  if (typeof supabase.rpc === "function") {
+    try {
+      const { data: rpcData, error: rpcErr } = await supabase.rpc("confirm_booking_payment_atomic", {
+        p_booking_id: booking.id,
+        p_order_id: params.orderId,
+        p_payment_id: params.paymentId,
+        p_payment_method: params.paymentMethod || "online",
+        p_paid_at: paidAt,
+        p_room_name: roomName,
+      });
+
+      if (!rpcErr && rpcData) {
+        if (rpcData.success) {
+          return { success: true, targetStatus: rpcData.targetStatus || targetStatus };
+        }
+        return {
+          success: false,
+          targetStatus,
+          error: rpcData.error || "Atomic booking confirmation rejected.",
+        };
+      }
+
+      const code = rpcErr?.code || "";
+      const isMissingRpc = code === "42883" || code === "PGRST202" || String(rpcErr?.message || "").includes("Could not find the function");
+      if (rpcErr && !isMissingRpc) {
+        return {
+          success: false,
+          targetStatus,
+          error: rpcErr.message || "Atomic booking confirmation failed.",
+        };
+      }
+    } catch {
+      // Fall back to application-level compensating transaction
+    }
+  }
 
   const { error: updateError } = await supabase
     .from("bookings")
@@ -364,9 +467,6 @@ export async function confirmBookingAndReservationInDb(
       error: updateError.message || "Failed to update booking record.",
     };
   }
-
-  const room = resolveRoomConfig(booking.room_category);
-  const roomName = room?.name || booking.room_category;
 
   const { data: existingRes, error: resFetchErr } = await supabase
     .from("reservations")
@@ -560,6 +660,29 @@ export async function processVerifyPayment(
     razorpay_payment_id
   );
   if (!validation.valid) {
+    if (paymentDetails.status === "authorized") {
+      const authorizedCheck = validateRazorpayPaymentForBooking(
+        { ...paymentDetails, status: "captured" },
+        booking,
+        razorpay_order_id,
+        razorpay_payment_id
+      );
+      if (authorizedCheck.valid) {
+        return {
+          status: 202,
+          body: {
+            success: false,
+            paymentProcessing: true,
+            paymentStatus: "AUTHORIZED",
+            bookingRef: booking.booking_ref,
+            accessToken: booking.access_token,
+            error:
+              "Your payment is currently being processed by your bank/Razorpay. Please do not pay again — your booking will confirm automatically once captured.",
+          },
+        };
+      }
+    }
+
     if (paymentDetails.status === "captured") {
       await flagCapturedPaymentForManualReview(supabase, booking, {
         orderId: razorpay_order_id,
@@ -642,6 +765,57 @@ export interface WebhookDeps {
   sendEmails: (data: any) => Promise<{ success: boolean; customerSent?: boolean }>;
   revalidate?: () => void;
   now?: () => Date;
+  retryDelayMs?: number;
+}
+
+async function claimConfirmationEmail(supabase: any, bookingId: string): Promise<boolean> {
+  if (typeof supabase.rpc === "function") {
+    try {
+      const { data, error } = await supabase.rpc("claim_booking_confirmation_email", {
+        p_booking_id: bookingId,
+        p_stale_after_seconds: 120,
+      });
+      if (!error && typeof data === "boolean") {
+        return data;
+      }
+    } catch {
+      // Fall back to conditional update
+    }
+  }
+
+  try {
+    const nowIso = new Date().toISOString();
+    const { data, error } = await supabase
+      .from("bookings")
+      .update({
+        confirmation_email_claimed_at: nowIso,
+        updated_at: nowIso,
+      })
+      .eq("id", bookingId)
+      .eq("confirmation_email_sent", false)
+      .is("confirmation_email_claimed_at", null)
+      .select("id");
+
+    if (error) return false;
+    return Array.isArray(data) && data.length > 0;
+  } catch {
+    return false;
+  }
+}
+
+async function releaseConfirmationEmailClaim(supabase: any, bookingId: string): Promise<void> {
+  try {
+    await supabase
+      .from("bookings")
+      .update({
+        confirmation_email_claimed_at: null,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", bookingId)
+      .eq("confirmation_email_sent", false);
+  } catch {
+    // Best-effort claim release
+  }
 }
 
 export async function processRazorpayWebhookEvent(
@@ -772,6 +946,7 @@ export async function processRazorpayWebhookEvent(
       paymentId: resolvedPaymentId,
       paymentMethod: verifiedPayment?.method || booking.payment_method || "online",
       paidAt: now.toISOString(),
+      retryDelayMs: deps.retryDelayMs,
     });
 
     if (!dbResult.success) {
@@ -807,25 +982,46 @@ export async function processRazorpayWebhookEvent(
     } catch {}
 
     if (booking.confirmation_email_sent !== true) {
+      const claimed = await claimConfirmationEmail(supabase, booking.id);
+      if (!claimed) {
+        return {
+          status: 200,
+          body: {
+            status: "ok",
+            processed: true,
+            duplicateEmailSkipped: true,
+            bookingRef: booking.booking_ref,
+          },
+        };
+      }
+
       try {
         const roomConfig = resolveRoomConfig(booking.room_category);
-        const emailResult = await deps.sendEmails({
-          bookingRef: booking.booking_ref,
-          accessToken: booking.access_token,
-          guestName: booking.guest_name,
-          phone: booking.phone,
-          email: booking.email,
-          roomCategory: roomConfig?.name || booking.room_category,
-          roomsRequested: booking.rooms_requested || 1,
-          checkIn: booking.check_in,
-          checkOut: booking.check_out,
-          nights: booking.nights,
-          guests: booking.guests,
-          totalAmount: Number(booking.total_amount),
-          currency: booking.currency || "INR",
-          razorpayPaymentId: paymentId || booking.razorpay_payment_id || verifiedPayment?.id,
-          specialRequests: booking.special_requests || undefined,
-        });
+        const emailResult = await withRetry(
+          () =>
+            deps.sendEmails({
+              bookingRef: booking.booking_ref,
+              accessToken: booking.access_token,
+              guestName: booking.guest_name,
+              phone: booking.phone,
+              email: booking.email,
+              roomCategory: roomConfig?.name || booking.room_category,
+              roomsRequested: booking.rooms_requested || 1,
+              checkIn: booking.check_in,
+              checkOut: booking.check_out,
+              nights: booking.nights,
+              guests: booking.guests,
+              totalAmount: Number(booking.total_amount),
+              currency: booking.currency || "INR",
+              razorpayPaymentId: resolvedPaymentId,
+              specialRequests: booking.special_requests || undefined,
+            }),
+          {
+            maxAttempts: 3,
+            baseDelayMs: deps.retryDelayMs ?? 150,
+            shouldRetry: (r) => !(r?.customerSent || r?.success),
+          }
+        );
 
         if (emailResult?.customerSent || emailResult?.success) {
           await supabase
@@ -835,9 +1031,12 @@ export async function processRazorpayWebhookEvent(
               confirmation_email_sent_at: new Date().toISOString(),
             })
             .eq("id", booking.id);
+        } else {
+          await releaseConfirmationEmailClaim(supabase, booking.id);
         }
       } catch {
-        // Non-blocking email failure; booking remains confirmed and confirmation_email_sent stays false
+        // Release claim so a subsequent webhook retry can safely attempt email delivery
+        await releaseConfirmationEmailClaim(supabase, booking.id);
       }
     }
 

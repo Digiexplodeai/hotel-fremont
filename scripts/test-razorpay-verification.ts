@@ -57,6 +57,7 @@ interface MockDbOptions {
   overlappingBookings?: any[];
   overlappingReservations?: any[];
   failBookingUpdate?: boolean;
+  failBookingUpdateCount?: number;
   failReservationInsert?: boolean;
 }
 
@@ -65,6 +66,7 @@ function createMockSupabase(opts: MockDbOptions = {}) {
   const reservationInserts: any[] = [];
   const reservationUpdates: any[] = [];
   const auditLogs: any[] = [];
+  let bookingUpdateFailuresLeft = opts.failBookingUpdateCount ?? 0;
 
   const supabase = {
     from(table: string) {
@@ -72,15 +74,22 @@ function createMockSupabase(opts: MockDbOptions = {}) {
         mode: "select" | "update" | "insert";
         payload?: any;
         filters: Record<string, any>;
+        isNullFilters: string[];
         inFilters: Record<string, any[]>;
+        returnSelected: boolean;
       } = {
         mode: "select",
         filters: {},
+        isNullFilters: [],
         inFilters: {},
+        returnSelected: false,
       };
 
       const chain: any = {
         select() {
+          if (state.mode === "update") {
+            state.returnSelected = true;
+          }
           return chain;
         },
         insert(payload: any) {
@@ -105,6 +114,12 @@ function createMockSupabase(opts: MockDbOptions = {}) {
           state.filters[col] = val;
           return chain;
         },
+        is(col: string, val: any) {
+          if (val === null) {
+            state.isNullFilters.push(col);
+          }
+          return chain;
+        },
         or() {
           return chain;
         },
@@ -120,7 +135,7 @@ function createMockSupabase(opts: MockDbOptions = {}) {
         },
         maybeSingle() {
           if (table === "bookings") {
-            return Promise.resolve({ data: opts.booking ?? null, error: null });
+            return Promise.resolve({ data: opts.booking ? { ...opts.booking } : null, error: null });
           }
           if (table === "reservations") {
             return Promise.resolve({ data: opts.existingReservation ?? null, error: null });
@@ -130,14 +145,29 @@ function createMockSupabase(opts: MockDbOptions = {}) {
         then(resolve: any, reject: any) {
           if (state.mode === "update") {
             if (table === "bookings") {
-              if (opts.failBookingUpdate) {
+              if (opts.failBookingUpdate || bookingUpdateFailuresLeft > 0) {
+                if (bookingUpdateFailuresLeft > 0) bookingUpdateFailuresLeft -= 1;
                 return Promise.resolve({ error: { message: "Booking update failed" } }).then(resolve, reject);
               }
-              bookingUpdates.push({ filters: state.filters, payload: state.payload });
+              // Check conditional filters atomically
               if (opts.booking) {
+                for (const [k, v] of Object.entries(state.filters)) {
+                  if ((opts.booking as any)[k] !== v) {
+                    return Promise.resolve({ data: [], error: null }).then(resolve, reject);
+                  }
+                }
+                for (const k of state.isNullFilters) {
+                  if ((opts.booking as any)[k] !== null && (opts.booking as any)[k] !== undefined) {
+                    return Promise.resolve({ data: [], error: null }).then(resolve, reject);
+                  }
+                }
                 Object.assign(opts.booking, state.payload);
               }
-              return Promise.resolve({ error: null }).then(resolve, reject);
+              bookingUpdates.push({ filters: state.filters, payload: state.payload });
+              return Promise.resolve({
+                data: state.returnSelected && opts.booking ? [{ id: opts.booking.id }] : null,
+                error: null,
+              }).then(resolve, reject);
             }
             if (table === "reservations") {
               reservationUpdates.push({ filters: state.filters, payload: state.payload });
@@ -196,7 +226,7 @@ test("verify: confirms booking on valid captured payment with matching payment I
   assert.equal(revalidated, true);
 });
 
-test("verify: rejects uncaptured authorized payment (no manual capture)", async () => {
+test("verify: returns paymentProcessing (202) for authorized payment instead of encouraging re-payment", async () => {
   const booking = makeBooking();
   const db = createMockSupabase({ booking });
 
@@ -214,8 +244,10 @@ test("verify: rejects uncaptured authorized payment (no manual capture)", async 
     }
   );
 
-  assert.equal(res.status, 400);
+  assert.equal(res.status, 202);
   assert.equal(res.body.success, false);
+  assert.equal(res.body.paymentProcessing, true);
+  assert.equal(res.body.paymentStatus, "AUTHORIZED");
   assert.equal(db.bookingUpdates.length, 0);
 });
 
@@ -436,11 +468,12 @@ test("webhook: sends email only after DB confirmation, retries failed email safe
     },
   });
 
-  // Attempt 1: DB succeeds, email delivery fails -> confirmation_email_sent stays false
+  // Attempt 1: DB succeeds, email delivery fails across all 3 retry attempts -> claim released, confirmation_email_sent stays false
   const res1 = await processRazorpayWebhookEvent(payload, "valid_sig", {
     verifyWebhookSignature: () => true,
     getPayment: async () => makePayment(),
     getSupabase: () => db.supabase,
+    retryDelayMs: 0,
     sendEmails: async () => {
       assert.equal(booking.status, "paid");
       assert.equal(db.reservationInserts.length, 1);
@@ -450,14 +483,16 @@ test("webhook: sends email only after DB confirmation, retries failed email safe
   });
 
   assert.equal(res1.status, 200);
-  assert.equal(emailAttempts, 1);
+  assert.equal(emailAttempts, 3);
   assert.equal(booking.confirmation_email_sent, false);
+  assert.equal(booking.confirmation_email_claimed_at, null);
 
-  // Attempt 2 (retry): Booking already paid, email not yet sent -> retries email and marks sent = true
+  // Attempt 2 (retry): Booking already paid, claim released -> retries email and marks sent = true
   const res2 = await processRazorpayWebhookEvent(payload, "valid_sig", {
     verifyWebhookSignature: () => true,
     getPayment: async () => makePayment(),
     getSupabase: () => db.supabase,
+    retryDelayMs: 0,
     sendEmails: async () => {
       emailAttempts += 1;
       return { success: true, customerSent: true };
@@ -465,7 +500,7 @@ test("webhook: sends email only after DB confirmation, retries failed email safe
   });
 
   assert.equal(res2.status, 200);
-  assert.equal(emailAttempts, 2);
+  assert.equal(emailAttempts, 4);
   assert.equal(booking.confirmation_email_sent, true);
 
   // Attempt 3 (duplicate): confirmation_email_sent is true -> skips email
@@ -473,6 +508,7 @@ test("webhook: sends email only after DB confirmation, retries failed email safe
     verifyWebhookSignature: () => true,
     getPayment: async () => makePayment(),
     getSupabase: () => db.supabase,
+    retryDelayMs: 0,
     sendEmails: async () => {
       emailAttempts += 1;
       return { success: true, customerSent: true };
@@ -481,7 +517,7 @@ test("webhook: sends email only after DB confirmation, retries failed email safe
 
   assert.equal(res3.status, 200);
   assert.equal(res3.body.duplicateSkipped, true);
-  assert.equal(emailAttempts, 2);
+  assert.equal(emailAttempts, 4);
 });
 
 test("webhook: returns 500 for retry and does NOT send email when DB confirmation fails", async () => {
@@ -568,4 +604,81 @@ test("webhook: rejects invalid signature and does not touch DB or email", async 
   assert.equal(res.status, 400);
   assert.equal(emailCalled, false);
   assert.equal(db.bookingUpdates.length, 0);
+});
+
+test("webhook: simultaneous payment.captured and order.paid send only one confirmation email", async () => {
+  const booking = makeBooking();
+  const db = createMockSupabase({ booking });
+  let emailCount = 0;
+
+  const capturedPayload = JSON.stringify({
+    event: "payment.captured",
+    payload: { payment: { entity: makePayment() } },
+  });
+  const orderPaidPayload = JSON.stringify({
+    event: "order.paid",
+    payload: { payment: { entity: makePayment() }, order: { entity: { id: "order_123", status: "paid" } } },
+  });
+
+  const [resA, resB] = await Promise.all([
+    processRazorpayWebhookEvent(capturedPayload, "sig", {
+      verifyWebhookSignature: () => true,
+      getPayment: async () => makePayment(),
+      getSupabase: () => db.supabase,
+      retryDelayMs: 0,
+      sendEmails: async () => {
+        emailCount += 1;
+        await new Promise((r) => setTimeout(r, 10));
+        return { success: true, customerSent: true };
+      },
+    }),
+    processRazorpayWebhookEvent(orderPaidPayload, "sig", {
+      verifyWebhookSignature: () => true,
+      getPayment: async () => makePayment(),
+      getSupabase: () => db.supabase,
+      retryDelayMs: 0,
+      sendEmails: async () => {
+        emailCount += 1;
+        await new Promise((r) => setTimeout(r, 10));
+        return { success: true, customerSent: true };
+      },
+    }),
+  ]);
+
+  assert.equal(resA.status, 200);
+  assert.equal(resB.status, 200);
+  assert.equal(emailCount, 1);
+  assert.equal(booking.confirmation_email_sent, true);
+});
+
+test("webhook: retries temporary DB and email failures safely", async () => {
+  const booking = makeBooking();
+  // First DB update fails once, second succeeds; first email attempt fails once, second succeeds
+  const db = createMockSupabase({ booking, failBookingUpdateCount: 1 });
+  let emailAttempts = 0;
+
+  const payload = JSON.stringify({
+    event: "payment.captured",
+    payload: { payment: { entity: makePayment() } },
+  });
+
+  const res = await processRazorpayWebhookEvent(payload, "valid_sig", {
+    verifyWebhookSignature: () => true,
+    getPayment: async () => makePayment(),
+    getSupabase: () => db.supabase,
+    retryDelayMs: 0,
+    sendEmails: async () => {
+      emailAttempts += 1;
+      if (emailAttempts === 1) {
+        return { success: false, customerSent: false };
+      }
+      return { success: true, customerSent: true };
+    },
+  });
+
+  assert.equal(res.status, 200);
+  assert.equal(res.body.processed, true);
+  assert.equal(booking.status, "paid");
+  assert.equal(emailAttempts, 2);
+  assert.equal(booking.confirmation_email_sent, true);
 });
